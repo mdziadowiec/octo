@@ -1136,7 +1136,7 @@ async fn a_release_pin_is_sent_and_put_back_exactly_and_lidarr_rescans_after_eac
     let album = client.album(9).await.expect("read").expect("held");
     let saved = album.release_choice();
     let uk = album.release("TWO-UK").expect("listed").id;
-    let pin = album.pinned_to(uk).expect("a pin");
+    let pin = album.pinned_to(uk, true).expect("a pin");
 
     let pinned = client.set_release_choice(9, &pin).await.expect("pinned");
 

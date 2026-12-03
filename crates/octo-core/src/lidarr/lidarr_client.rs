@@ -262,14 +262,19 @@ impl LidarrAlbum {
         }
     }
 
-    /// The choice that makes one release the only one Lidarr takes, or None when the album
-    /// lists no release with that id.
-    pub fn pinned_to(&self, release_id: i32) -> Option<LidarrReleaseChoice> {
+    /// The choice that makes one release the album's monitored one, or None when the album lists
+    /// no release with that id. With `only_that_release` Lidarr takes no other release
+    /// (`anyReleaseOk` off); without it, whether it does stays as the album has it. A search finds
+    /// the album, not a release, and with `anyReleaseOk` off Lidarr's import refuses every file of
+    /// another release of the group it grabbed as "Album release not requested".
+    pub fn pinned_to(&self, release_id: i32, only_that_release: bool) -> Option<LidarrReleaseChoice> {
         if !self.releases.iter().any(|r| r.id == release_id) {
             return None;
         }
         let mut choice = self.release_choice();
-        choice.any_release_ok = false;
+        if only_that_release {
+            choice.any_release_ok = false;
+        }
         for release in &mut choice.releases {
             release.monitored = release.id == release_id;
         }
@@ -1426,7 +1431,7 @@ mod tests {
                 ],
             }
         );
-        let pin = album.pinned_to(71).expect("a listed release");
+        let pin = album.pinned_to(71, true).expect("a listed release");
         assert!(!pin.any_release_ok);
         assert_eq!(
             pin.releases
@@ -1435,7 +1440,10 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(70, false), (71, true)]
         );
-        assert_eq!(album.pinned_to(99), None);
+        let monitored_only = album.pinned_to(71, false).expect("a listed release");
+        assert!(monitored_only.any_release_ok, "kept as the album has it");
+        assert_eq!(monitored_only.releases, pin.releases);
+        assert_eq!(album.pinned_to(99, true), None);
         // Saved in a pending entry as Octo's state files are written.
         let text = serde_json::to_string(&saved).expect("written");
         assert_eq!(

@@ -249,8 +249,8 @@ fn looked_up_by_name(f: &Fixture) -> bool {
 }
 
 /// Help! hearted from its catalog album: the barcode names the UK Help! group, which Lidarr is asked
-/// for by its id, never Yesterday and Today and never by name; the search is pinned to the barcode
-/// release.
+/// for by its id, never Yesterday and Today and never by name; the barcode release is made the
+/// monitored one.
 #[tokio::test]
 async fn help_hearted_from_its_catalog_album_resolves_the_uk_help_group() {
     let f = Fixture::new().await;
@@ -278,7 +278,10 @@ async fn help_hearted_from_its_catalog_album_resolves_the_uk_help_group() {
         .find(|r| r.method == "PUT" && r.path == "/api/v1/album/81")
         .and_then(|r| r.body)
         .expect("pinned");
-    assert_eq!(pin["anyReleaseOk"], false);
+    assert_eq!(
+        pin["anyReleaseOk"], true,
+        "another release of the group may still be imported"
+    );
     let monitored: Vec<i64> = pin["releases"]
         .as_array()
         .expect("releases")
@@ -287,6 +290,50 @@ async fn help_hearted_from_its_catalog_album_resolves_the_uk_help_group() {
         .filter_map(|release| release["id"].as_i64())
         .collect();
     assert_eq!(monitored, [811], "the barcode release alone");
+}
+
+/// Lidarr's search finds the album, not a release: what it grabs may be another release of the
+/// pinned group (a CD rip of an album pinned to its digital barcode release). The pin only makes
+/// the barcode release the monitored one, so Lidarr imports those files rather than refusing
+/// them all as "Album release not requested".
+#[tokio::test]
+async fn files_of_another_release_of_the_pinned_group_are_imported_not_refused() {
+    let f = Fixture::new().await;
+    beatles_albums(&f);
+    let id = help_album(&f, Some(HELP_CATALOG));
+    let (service, _server) = help_service(&f).await;
+    let mut other_release = Grab::of("dl-help", &[(813, "Yesterday", "FLAC")]).into_album(81);
+    other_release.release_id = Some(810);
+    f.lidarr.plan_grab(81, other_release);
+
+    let heart = {
+        let (service, id) = (service.clone(), id.clone());
+        tokio::spawn(async move { heart_help(&service, &id, true).await })
+    };
+    let mut grabbed = false;
+    for _ in 0..500 {
+        if f.lidarr.grabbed("dl-help") {
+            grabbed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(grabbed, "Lidarr grabbed the other release");
+    f.lidarr.complete("dl-help");
+    f.lidarr.refresh();
+    for _ in 0..500 {
+        if f.lidarr.imported("dl-help") || f.lidarr.import_refused("dl-help") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    heart.abort();
+
+    assert!(
+        !f.lidarr.import_refused("dl-help"),
+        "Lidarr refused another release of the pin"
+    );
+    assert!(f.lidarr.imported("dl-help"));
 }
 
 /// With no catalog id, the catalog album is found from the album's title first (its Yesterday at

@@ -199,6 +199,7 @@ impl Inner {
                 listened_release: None,
                 recordings: request.recordings.clone(),
                 lane: Some(Lane::Background),
+                only_that_release: true,
             }),
             release: request.release.clone(),
             album_heart: None,
