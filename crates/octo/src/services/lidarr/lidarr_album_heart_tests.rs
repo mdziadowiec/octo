@@ -295,13 +295,54 @@ async fn help_hearted_from_its_catalog_album_resolves_the_uk_help_group() {
 /// Lidarr's search finds the album, not a release: what it grabs may be another release of the
 /// pinned group (a CD rip of an album pinned to its digital barcode release). The pin only makes
 /// the barcode release the monitored one, so Lidarr imports those files rather than refusing
-/// them all as "Album release not requested".
+/// them all as "Album release not requested", and Octo takes what it proves of them.
 #[tokio::test]
 async fn files_of_another_release_of_the_pinned_group_are_imported_not_refused() {
     let f = Fixture::new().await;
     beatles_albums(&f);
     let id = help_album(&f, Some(HELP_CATALOG));
-    let (service, _server) = help_service(&f).await;
+    // Yesterday's file is proven by its sound; the heart's gate names its recording.
+    let filer = Arc::new(SoundFiler {
+        sounds: HashMap::from([("Yesterday".to_string(), "rec-yesterday".to_string())]),
+        ..Default::default()
+    });
+    let store = Arc::new(AlbumGates::new());
+    let yesterday = AlbumGateTrack {
+        catalog_track_id: "help-13".into(),
+        title: "Yesterday (Remastered 2009)".into(),
+        artist: "The Beatles".into(),
+        duration_seconds: Some(123),
+        r: HeardRecording {
+            ids: vec!["rec-yesterday".into()],
+            title: "Yesterday".into(),
+            artist: "The Beatles".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let _hold = store.register(
+        "soulseek",
+        &id,
+        AlbumGate {
+            user: "alice".into(),
+            origin: AcquisitionOrigin::AlbumHeart,
+            tracks: vec![yesterday],
+        },
+        Vec::new(),
+    );
+    let server = MockServer::builder().start().await;
+    Mock::given(any())
+        .respond_with(Recorded(recorded_folder("rows/beatles-yesterday_a0")))
+        .mount(&server)
+        .await;
+    let service = Arc::new(f.service_with(Options {
+        timeout_seconds: 30,
+        music_brainz: Some(Arc::new(quick(&server, Duration::from_secs(5)))),
+        catalog: Some(RecordedCatalog::open() as Arc<dyn CatalogQuestions>),
+        album_gates: Some(store.clone()),
+        gates: Some(filer.clone() as Arc<dyn HeartGates>),
+        ..Default::default()
+    }));
     let mut other_release = Grab::of("dl-help", &[(813, "Yesterday", "FLAC")]).into_album(81);
     other_release.release_id = Some(810);
     f.lidarr.plan_grab(81, other_release);
@@ -327,13 +368,23 @@ async fn files_of_another_release_of_the_pinned_group_are_imported_not_refused()
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    heart.abort();
+    let landed = tokio::time::timeout(Duration::from_secs(20), heart)
+        .await
+        .expect("the heart ends")
+        .expect("the task");
 
     assert!(
         !f.lidarr.import_refused("dl-help"),
         "Lidarr refused another release of the pin"
     );
     assert!(f.lidarr.imported("dl-help"));
+    assert_eq!(
+        *filer.seen.lock(),
+        [("Yesterday".to_string(), vec![vec!["rec-yesterday".to_string()]])],
+        "Octo filed the import by its sound"
+    );
+    assert_eq!(f.taken(), ["help-13"], "and took Yesterday");
+    assert!(!landed, "the other thirteen songs never came");
 }
 
 /// With no catalog id, the catalog album is found from the album's title first (its Yesterday at
