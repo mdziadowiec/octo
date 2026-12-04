@@ -1282,6 +1282,53 @@ mod padding_tests {
             .fold(0u64, |size, byte| (size << 7) | u64::from(*byte))
     }
 
+    /// An MP3 whose version 3 tag has one comment frame with three zero bytes for its language,
+    /// as some encoders write it (seen on a Lidarr import: "Encoded by FLAC v1.1.3a").
+    fn mp3_with_a_languageless_comment() -> Vec<u8> {
+        let mut data = vec![0u8]; // Latin-1
+        data.extend([0, 0, 0]); // the language
+        data.push(0); // no description
+        data.extend(b"Encoded by FLAC");
+        let mut frame = b"COMM".to_vec();
+        frame.extend(u32::try_from(data.len()).expect("small").to_be_bytes());
+        frame.extend([0, 0]);
+        frame.extend(data);
+        let size = u32::try_from(frame.len()).expect("small");
+        let mut bytes = b"ID3\x03\x00\x00".to_vec();
+        bytes.extend((0..4).rev().map(|i| ((size >> (7 * i)) & 0x7F) as u8));
+        bytes.extend(frame);
+        bytes.extend(mp3());
+        bytes
+    }
+
+    /// A comment frame with no language once failed the whole tag ("failed to write Id3v2
+    /// tag"), so no edit was saved. The edit is saved, and the comment kept, its language
+    /// "XXX".
+    #[test]
+    fn a_comment_with_no_language_does_not_stop_the_tag_being_saved() {
+        use lofty::file::AudioFile;
+        use lofty::tag::Accessor;
+
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = write(dir.path(), "song.mp3", &mp3_with_a_languageless_comment());
+
+        retitled(&path, "Aura");
+
+        let mut read = std::fs::File::open(&path).expect("there");
+        let mpeg = lofty::mpeg::MpegFile::read_from(&mut read, ParseOptions::new()).expect("reads");
+        let tag = mpeg.id3v2().expect("a tag");
+        assert_eq!(tag.title().as_deref(), Some("Aura"));
+        let comment = tag
+            .into_iter()
+            .find_map(|frame| match frame {
+                lofty::id3::v2::Frame::Comment(comment) => Some(comment.clone()),
+                _ => None,
+            })
+            .expect("the comment is kept");
+        assert_eq!(comment.language, *b"XXX");
+        assert_eq!(comment.content, "Encoded by FLAC");
+    }
+
     /// TagLib#'s rule (`Id3v2.Tag.Render`): a rewritten tag keeps its size on disk while its
     /// frames fit, so an edit in place leaves an MP3 the size the library server saw; frames that
     /// outgrow it get 1024 bytes of padding, as does a tag written where there was none.
