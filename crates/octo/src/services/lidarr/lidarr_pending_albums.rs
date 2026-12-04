@@ -390,6 +390,16 @@ impl PendingAlbum {
         self.grabs.iter().filter(|grab| !grab.accounted)
     }
 
+    /// How many of Octo's downloads of the album Lidarr wrote `downloadFailed` for.
+    pub fn download_failures(&self) -> usize {
+        self.grabs.iter().filter(|grab| grab.failed).count()
+    }
+
+    /// Whether Octo's newest download of the album failed: no grab came after it.
+    pub fn last_grab_failed(&self) -> bool {
+        self.grabs.last().is_some_and(|grab| grab.failed)
+    }
+
     /// Records a download of Octo's own on the watch list; false when it was there already.
     pub fn record_grab(&mut self, download_id: &str, client: Option<&str>) -> bool {
         self.record_grab_at(download_id, client, None)
@@ -534,6 +544,7 @@ impl PendingAlbum {
                     known.grabbed_at = known.grabbed_at.or(grab.grabbed_at);
                     known.client = known.client.take().or(grab.client);
                     union(&mut known.earlier, grab.earlier);
+                    known.failed |= grab.failed;
                 }
                 None => {
                     self.grab_ids.push(grab.download_id.clone());
@@ -906,6 +917,9 @@ pub struct FollowedGrab {
     /// window of Octo's: their rows stay Octo's.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub earlier: Vec<GrabSpan>,
+    /// Lidarr wrote `downloadFailed` for it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
 }
 
 /// One grab's own span on Lidarr's clock: from its grab row to the moment it was accounted for.

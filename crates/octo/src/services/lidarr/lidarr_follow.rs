@@ -78,6 +78,12 @@ const FAILED_STATES: [&str; 4] = [
 /// The states whose removal also blocklists the release.
 const BLOCKLISTED: [&str; 2] = ["downloadFailed", "downloadFailedPending"];
 
+/// The downloads one follow lets Lidarr try. When one fails, Lidarr blocklists its release and
+/// searches the album again on its own, and that search's grabs are Octo's: while a try is left,
+/// the follow goes on to that grab instead of ending the pick. One bad copy (a peer that lists a
+/// file and then refuses to send it) must not end a heart that a second copy would bring.
+const DOWNLOAD_TRIES: usize = 3;
+
 /// One read of Lidarr, in the order that settles a file with no row: the artist's track files,
 /// then the commands, then the queue, then the history.
 struct Reading {
@@ -369,7 +375,16 @@ impl Inner {
                 info!("Lidarr's search of {} grabbed nothing of Octo's", run.key);
                 end = Some(FollowEnd::NoGrab);
             } else if !entry.grabs.is_empty() && all_accounted && run.quiet {
-                end = Some(FollowEnd::Done);
+                if entry.last_grab_failed() {
+                    info!(
+                        "Lidarr grabbed no other copy of {} after its download failed; the pick ends",
+                        run.key
+                    );
+                    job.say("Lidarr's download failed");
+                    end = Some(FollowEnd::Failed);
+                } else {
+                    end = Some(FollowEnd::Done);
+                }
             }
         }
         self.save_follow(&run.key, entry, end);
@@ -705,6 +720,7 @@ impl Inner {
     ) -> bool {
         let following = entry.following();
         let kept_waits = self.pending.kept_waits(&run.key);
+        let tries_left = entry.download_failures() + 1 < DOWNLOAD_TRIES;
         let now = reading.now;
         let mut ready = false;
         for item in &reading.queue {
@@ -722,7 +738,9 @@ impl Inner {
                         continue;
                     }
                     let state = item.tracked_download_state.as_deref().unwrap_or("");
-                    if following && FAILED_STATES.contains(&state) {
+                    // Lidarr marked it failed and wrote its row: the row settles it, in account.
+                    let retried = state == "downloadFailed" && tries_left;
+                    if following && FAILED_STATES.contains(&state) && !retried {
                         info!("Lidarr's download {id} of {} is {state}; the pick ends", run.key);
                         job.say(match state {
                             "importBlocked" => "Lidarr blocked the import of its download",
@@ -1128,6 +1146,20 @@ impl Inner {
             }
             if let Some(row) = reading.download_row(&grab) {
                 entry.grabs[index].account(row.date);
+                if row.event == LidarrHistoryEvent::DownloadFailed {
+                    let tries_left = entry.download_failures() + 1 < DOWNLOAD_TRIES;
+                    entry.grabs[index].failed = true;
+                    if following && tries_left {
+                        info!(
+                            "Lidarr wrote downloadFailed for Octo's download {} of {}; Octo follows \
+                             the next copy Lidarr grabs (try {} of {DOWNLOAD_TRIES})",
+                            grab.download_id,
+                            run.key,
+                            entry.download_failures() + 1
+                        );
+                        continue;
+                    }
+                }
                 if row.event != LidarrHistoryEvent::DownloadImported {
                     info!(
                         "Lidarr wrote {} for Octo's download {} of {}; the pick ends",
