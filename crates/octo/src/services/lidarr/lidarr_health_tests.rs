@@ -181,6 +181,8 @@ async fn a_source_after_lidarr_or_a_search_that_grabbed_asks_no_health() {
     f.lidarr
         .plan_grab(7, Grab::of("dl-1", &[(3, "Teardrop", "FLAC")]));
     let service = f.service(None, 30);
+    // Octo's own new search, after Lidarr's grabbed nothing, comes at once.
+    service.set_research_wait(Duration::from_millis(50));
     let heart = {
         let service = service.clone();
         tokio::spawn(async move {

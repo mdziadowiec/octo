@@ -78,6 +78,12 @@ const FAILED_STATES: [&str; 4] = [
 /// The states whose removal also blocklists the release.
 const BLOCKLISTED: [&str; 2] = ["downloadFailed", "downloadFailedPending"];
 
+/// The downloads one follow lets Lidarr try. When one fails, Lidarr blocklists its release and
+/// searches the album again on its own, and that search's grabs are Octo's: while a try is left,
+/// the follow goes on to that grab instead of ending the pick. One bad copy (a peer that lists a
+/// file and then refuses to send it) must not end a heart that a second copy would bring.
+const DOWNLOAD_TRIES: usize = 3;
+
 /// One read of Lidarr, in the order that settles a file with no row: the artist's track files,
 /// then the commands, then the queue, then the history.
 struct Reading {
@@ -191,6 +197,9 @@ struct FollowRun {
     quiet: bool,
     /// Another Lidarr is set now: nothing is put back in it, since nothing of it is Octo's.
     lidarr_gone: bool,
+    /// When Octo next asks Lidarr to search the album again, after the last new search following a
+    /// failed download grabbed nothing.
+    research_due: Option<tokio::time::Instant>,
 }
 
 /// What a read decided.
@@ -216,6 +225,7 @@ impl Inner {
             handed: Vec::new(),
             quiet: false,
             lidarr_gone: false,
+            research_due: None,
         };
         let finished = loop {
             if self.stopping.is_cancelled() {
@@ -369,7 +379,47 @@ impl Inner {
                 info!("Lidarr's search of {} grabbed nothing of Octo's", run.key);
                 end = Some(FollowEnd::NoGrab);
             } else if !entry.grabs.is_empty() && all_accounted && run.quiet {
-                end = Some(FollowEnd::Done);
+                let failures = entry.download_failures();
+                let waits = self.timing.lock().research_waits;
+                let searched = entry.grabs.last().map_or(0, |grab| grab.searches_after);
+                if entry.last_grab_failed() && failures < DOWNLOAD_TRIES && searched < waits.len() {
+                    // A search repeated soon after another can come back empty (Soulseek seen
+                    // answering none 75 seconds later), so Octo asks again, waiting longer each
+                    // time. That search's grabs are Octo's, as Lidarr's own new search's are.
+                    let wait = waits[searched];
+                    let due = *run.research_due.get_or_insert_with(|| {
+                        info!(
+                            "No other copy of {} grabbed after its download failed; Octo asks Lidarr to \
+                             search again in {}s ({} of {})",
+                            run.key,
+                            wait.as_secs(),
+                            searched + 1,
+                            waits.len()
+                        );
+                        tokio::time::Instant::now() + wait
+                    });
+                    if tokio::time::Instant::now() >= due {
+                        let command = self.client.album_search(run.album_id).await?;
+                        info!(
+                            "Octo asked Lidarr to search {} again (command {})",
+                            run.key, command.id
+                        );
+                        entry.research_commands.push(command.id);
+                        if let Some(grab) = entry.grabs.last_mut() {
+                            grab.searches_after += 1;
+                        }
+                        run.research_due = None;
+                    }
+                } else if entry.last_grab_failed() {
+                    info!(
+                        "Lidarr grabbed no other copy of {} after its download failed; the pick ends",
+                        run.key
+                    );
+                    job.say("Lidarr's download failed");
+                    end = Some(FollowEnd::Failed);
+                } else {
+                    end = Some(FollowEnd::Done);
+                }
             }
         }
         self.save_follow(&run.key, entry, end);
@@ -705,6 +755,7 @@ impl Inner {
     ) -> bool {
         let following = entry.following();
         let kept_waits = self.pending.kept_waits(&run.key);
+        let tries_left = entry.download_failures() + 1 < DOWNLOAD_TRIES;
         let now = reading.now;
         let mut ready = false;
         for item in &reading.queue {
@@ -722,7 +773,9 @@ impl Inner {
                         continue;
                     }
                     let state = item.tracked_download_state.as_deref().unwrap_or("");
-                    if following && FAILED_STATES.contains(&state) {
+                    // Lidarr marked it failed and wrote its row: the row settles it, in account.
+                    let retried = state == "downloadFailed" && tries_left;
+                    if following && FAILED_STATES.contains(&state) && !retried {
                         info!("Lidarr's download {id} of {} is {state}; the pick ends", run.key);
                         job.say(match state {
                             "importBlocked" => "Lidarr blocked the import of its download",
@@ -1128,6 +1181,20 @@ impl Inner {
             }
             if let Some(row) = reading.download_row(&grab) {
                 entry.grabs[index].account(row.date);
+                if row.event == LidarrHistoryEvent::DownloadFailed {
+                    let tries_left = entry.download_failures() + 1 < DOWNLOAD_TRIES;
+                    entry.grabs[index].failed = true;
+                    if following && tries_left {
+                        info!(
+                            "Lidarr wrote downloadFailed for Octo's download {} of {}; Octo follows \
+                             the next copy Lidarr grabs (try {} of {DOWNLOAD_TRIES})",
+                            grab.download_id,
+                            run.key,
+                            entry.download_failures() + 1
+                        );
+                        continue;
+                    }
+                }
                 if row.event != LidarrHistoryEvent::DownloadImported {
                     info!(
                         "Lidarr wrote {} for Octo's download {} of {}; the pick ends",
@@ -1226,6 +1293,7 @@ impl Inner {
                 if let Some(known) = current.grab_mut(&grab.download_id) {
                     // Only a play or a heart moves this mark; the read's copy may be older.
                     grab.size_left_at_event = known.size_left_at_event;
+                    grab.searches_after = grab.searches_after.max(known.searches_after);
                     // Accounted for meanwhile (Octo removed it): kept, unless this read saw the
                     // id grabbed again after that.
                     let regrabbed = grab.grabbed_at > known.grabbed_at && !grab.accounted;
