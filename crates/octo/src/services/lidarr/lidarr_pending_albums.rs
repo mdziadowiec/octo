@@ -104,9 +104,6 @@ pub struct PendingAlbum {
     /// Lidarr's own new searches of the album after a failed grab of Octo's: their grabs are
     /// Octo's too.
     pub research_commands: Vec<i32>,
-    /// How many of those new searches Octo asked for itself, when Lidarr's own grabbed nothing:
-    /// one at most for each failed download.
-    pub octo_searches: usize,
     /// Releases Lidarr holds back for the album, which have no download id and are followed by
     /// their queue id.
     pub pending_items: Vec<FollowedItem>,
@@ -274,7 +271,6 @@ impl Default for PendingAlbum {
             files_handed: Vec::new(),
             grabs: Vec::new(),
             research_commands: Vec::new(),
-            octo_searches: 0,
             pending_items: Vec::new(),
             octo_files: Vec::new(),
             users_files: Vec::new(),
@@ -549,6 +545,7 @@ impl PendingAlbum {
                     known.client = known.client.take().or(grab.client);
                     union(&mut known.earlier, grab.earlier);
                     known.failed |= grab.failed;
+                    known.searches_after = known.searches_after.max(grab.searches_after);
                 }
                 None => {
                     self.grab_ids.push(grab.download_id.clone());
@@ -591,7 +588,6 @@ impl PendingAlbum {
         union(&mut self.passed, other.passed);
         self.writes_audio_tags = self.writes_audio_tags.or(other.writes_audio_tags);
         union(&mut self.research_commands, other.research_commands);
-        self.octo_searches = self.octo_searches.max(other.octo_searches);
         for item in other.pending_items {
             if !self
                 .pending_items
@@ -925,6 +921,9 @@ pub struct FollowedGrab {
     /// Lidarr wrote `downloadFailed` for it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub failed: bool,
+    /// The new searches of the album Octo asked for itself after it failed, each when the search
+    /// before it grabbed nothing.
+    pub searches_after: usize,
 }
 
 /// One grab's own span on Lidarr's clock: from its grab row to the moment it was accounted for.

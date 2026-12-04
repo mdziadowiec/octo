@@ -197,7 +197,7 @@ struct FollowRun {
     quiet: bool,
     /// Another Lidarr is set now: nothing is put back in it, since nothing of it is Octo's.
     lidarr_gone: bool,
-    /// When Octo asks Lidarr to search the album again, after Lidarr's own new search following a
+    /// When Octo next asks Lidarr to search the album again, after the last new search following a
     /// failed download grabbed nothing.
     research_due: Option<tokio::time::Instant>,
 }
@@ -380,17 +380,21 @@ impl Inner {
                 end = Some(FollowEnd::NoGrab);
             } else if !entry.grabs.is_empty() && all_accounted && run.quiet {
                 let failures = entry.download_failures();
-                if entry.last_grab_failed() && entry.octo_searches < failures && failures < DOWNLOAD_TRIES {
-                    // A search repeated right after the first can come back empty (Soulseek seen
-                    // answering none 75 seconds later), so Octo asks once more a while later.
-                    // That search's grabs are Octo's, as Lidarr's own new search's are.
-                    let wait = self.timing.lock().research_wait;
+                let waits = self.timing.lock().research_waits;
+                let searched = entry.grabs.last().map_or(0, |grab| grab.searches_after);
+                if entry.last_grab_failed() && failures < DOWNLOAD_TRIES && searched < waits.len() {
+                    // A search repeated soon after another can come back empty (Soulseek seen
+                    // answering none 75 seconds later), so Octo asks again, waiting longer each
+                    // time. That search's grabs are Octo's, as Lidarr's own new search's are.
+                    let wait = waits[searched];
                     let due = *run.research_due.get_or_insert_with(|| {
                         info!(
-                            "Lidarr grabbed no other copy of {} after its download failed; Octo asks \
-                             Lidarr to search again in {}s",
+                            "No other copy of {} grabbed after its download failed; Octo asks Lidarr to \
+                             search again in {}s ({} of {})",
                             run.key,
-                            wait.as_secs()
+                            wait.as_secs(),
+                            searched + 1,
+                            waits.len()
                         );
                         tokio::time::Instant::now() + wait
                     });
@@ -401,7 +405,9 @@ impl Inner {
                             run.key, command.id
                         );
                         entry.research_commands.push(command.id);
-                        entry.octo_searches += 1;
+                        if let Some(grab) = entry.grabs.last_mut() {
+                            grab.searches_after += 1;
+                        }
                         run.research_due = None;
                     }
                 } else if entry.last_grab_failed() {
@@ -1284,6 +1290,7 @@ impl Inner {
                 if let Some(known) = current.grab_mut(&grab.download_id) {
                     // Only a play or a heart moves this mark; the read's copy may be older.
                     grab.size_left_at_event = known.size_left_at_event;
+                    grab.searches_after = grab.searches_after.max(known.searches_after);
                     // Accounted for meanwhile (Octo removed it): kept, unless this read saw the
                     // id grabbed again after that.
                     let regrabbed = grab.grabbed_at > known.grabbed_at && !grab.accounted;
@@ -1313,7 +1320,6 @@ impl Inner {
             current.grab_ids = grab_ids;
             current.grabs = grabs;
             current.research_commands = entry.research_commands;
-            current.octo_searches = current.octo_searches.max(entry.octo_searches);
             current.pending_items = entry.pending_items;
             current.octo_files = entry.octo_files;
             current.users_files = entry.users_files;
