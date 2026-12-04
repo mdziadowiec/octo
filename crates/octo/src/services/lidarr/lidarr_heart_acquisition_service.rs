@@ -407,6 +407,9 @@ struct Timing {
     /// The pace while a download of Octo's is finished and waits for its import, when Octo
     /// watches for a rescan or another import that must not run before it.
     turn_poll: Duration,
+    /// How long Octo waits, once Lidarr's own new search after a failed download grabbed nothing,
+    /// before it asks Lidarr to search the album again.
+    research_wait: Duration,
 }
 
 /// An error a joined heart sees as the creator's job saw it (a faulted task, awaited twice).
@@ -1170,6 +1173,7 @@ impl LidarrHeartAcquisitionService {
             timing: Mutex::new(Timing {
                 poll_override: None,
                 turn_poll: Duration::from_millis(250),
+                research_wait: Duration::from_secs(300),
             }),
         });
         let _ = inner.me.set(Arc::downgrade(&inner));
@@ -1221,6 +1225,12 @@ impl LidarrHeartAcquisitionService {
     /// How often Lidarr is asked what it imported, instead of the timeout's thirtieth.
     pub fn set_poll_override(&self, poll: Option<Duration>) {
         self.inner.timing.lock().poll_override = poll;
+    }
+
+    /// How long Octo waits before its own new search of an album whose download failed and whose
+    /// new search by Lidarr grabbed nothing, instead of five minutes.
+    pub fn set_research_wait(&self, wait: Duration) {
+        self.inner.timing.lock().research_wait = wait;
     }
 
     /// What the user's Lidarr holds of an artist, read as this service reads it.
