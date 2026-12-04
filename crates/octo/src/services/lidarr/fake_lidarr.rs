@@ -1029,6 +1029,33 @@ impl FakeLidarr {
         self.state.lock().grabs.clone()
     }
 
+    /// Whether Lidarr grabbed the download, by a search or a pick.
+    pub fn grabbed(&self, download_id: &str) -> bool {
+        self.state
+            .lock()
+            .downloads
+            .iter()
+            .any(|d| d.grab.download_id == download_id)
+    }
+
+    /// Whether Lidarr imported the download.
+    pub fn imported(&self, download_id: &str) -> bool {
+        self.state
+            .lock()
+            .downloads
+            .iter()
+            .any(|d| d.grab.download_id == download_id && d.state == Fetch::Imported)
+    }
+
+    /// Whether Lidarr refused to import the download (its queue item `importFailed`).
+    pub fn import_refused(&self, download_id: &str) -> bool {
+        self.state
+            .lock()
+            .downloads
+            .iter()
+            .any(|d| d.grab.download_id == download_id && d.blocked.as_deref() == Some("importFailed"))
+    }
+
     /// The track files deleted through the API.
     pub fn deleted(&self) -> Vec<i32> {
         self.state.lock().deleted.clone()
@@ -1981,9 +2008,40 @@ impl State {
             .collect();
         let mut rows = Vec::new();
         for download_id in ready {
+            if self.release_not_requested(&download_id) {
+                // Lidarr's ReleaseWantedSpecification rejects every file of it: the download
+                // stays in the queue as importFailed, with its albumImportIncomplete row.
+                let download = self.download(&download_id);
+                download.blocked = Some("importFailed".to_string());
+                let download = download.clone();
+                self.row_for_download(LidarrHistoryEvent::AlbumImportIncomplete, &download, None);
+                continue;
+            }
             rows.extend(self.import_download(&download_id, None, true));
         }
         rows
+    }
+
+    /// Whether the files of a download match a release of their album that is not monitored
+    /// while the album takes no other release (`anyReleaseOk` off): Lidarr's import then refuses
+    /// them all with "Album release not requested".
+    fn release_not_requested(&self, download_id: &str) -> bool {
+        let Some(release_id) = self
+            .downloads
+            .iter()
+            .rev()
+            .find(|d| d.grab.download_id == download_id)
+            .and_then(|d| d.grab.release_id)
+        else {
+            return false;
+        };
+        self.albums.values().any(|album| {
+            !album.any_release_ok
+                && album
+                    .releases
+                    .iter()
+                    .any(|release| release.id == release_id && !release.monitored)
+        })
     }
 
     /// Imports a download's files (only those at `paths` when given) as that tracked download.

@@ -2277,7 +2277,7 @@ async fn a_release_choice_changed_since_octo_read_it_is_never_written_over() {
     let client = f.client();
     let album = client.album(7).await.expect("read").expect("the album");
     let before = album.release_choice();
-    let pin = album.pinned_to(70).expect("a release");
+    let pin = album.pinned_to(70, true).expect("a release");
     f.lidarr.set_releases(7, &[(70, false), (71, true)], true);
 
     let written = client

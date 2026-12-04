@@ -360,6 +360,10 @@ struct PinHint {
     listened_release: Option<String>,
     recordings: Vec<String>,
     lane: Option<Lane>,
+    /// Lidarr takes the pinned release alone (`anyReleaseOk` off), as a song's pin needs: only a
+    /// carrier of the heard recording brings it. An album heart's pin leaves that as the album
+    /// has it, since every release of the group is the album and a search grabs whichever it finds.
+    only_that_release: bool,
 }
 
 /// What a pick asks of its album's search beyond the album: what its pin reads, and a release
@@ -1087,6 +1091,7 @@ impl Walk {
             listened_release: self.identity.listened_release.clone().filter(|_| listened),
             recordings: self.identity.recordings.clone(),
             lane: Some(self.questions.lane()),
+            only_that_release: true,
         }
     }
 }
@@ -2139,12 +2144,13 @@ impl Inner {
                 match self.client.resolve_album_by_foreign_id(&group).await? {
                     Some(candidate) => {
                         info!(
-                            "Album heart {provider}:{external_id} is release group {group}, pinned to its barcode release {release}"
+                            "Album heart {provider}:{external_id} is release group {group}, its barcode release {release} monitored"
                         );
                         let hint = PinHint {
                             listened_release: Some(release),
                             recordings: Vec::new(),
                             lane: Some(lane_for(origin)),
+                            only_that_release: false,
                         };
                         (Some(candidate), Some(hint))
                     }
@@ -3001,7 +3007,7 @@ impl Inner {
         if let Some(listened) = &hint.listened_release
             && let Some(release) = album.release(listened)
         {
-            return album.pinned_to(release.id);
+            return album.pinned_to(release.id, hint.only_that_release);
         }
         let music_brainz = self.music_brainz.clone()?;
         let questions = HeartQuestions::new(
@@ -3017,7 +3023,7 @@ impl Inner {
                 .filter(|carrier| dotnet::eq_ignore_case(&carrier.group.id, &album.foreign_album_id))
             {
                 if let Some(release) = album.release(&carrier.id) {
-                    return album.pinned_to(release.id);
+                    return album.pinned_to(release.id, hint.only_that_release);
                 }
             }
         }
