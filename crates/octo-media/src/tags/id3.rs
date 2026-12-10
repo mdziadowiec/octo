@@ -569,10 +569,30 @@ fn render(frame: Frame<'static>, version: u8) -> Option<Frame<'static>> {
             text.content = Cow::Owned(join_values(&split_values(&text.content), text.encoding, version));
             Frame::UserText(text)
         }
+        Frame::Comment(mut comment) => {
+            comment.language = writable_language(comment.language);
+            Frame::Comment(comment)
+        }
+        Frame::UnsynchronizedText(mut lyrics) => {
+            lyrics.language = writable_language(lyrics.language);
+            Frame::UnsynchronizedText(lyrics)
+        }
         other => other,
     };
     frame.set_flags(flags);
     Some(frame)
+}
+
+/// A comment's or lyrics frame's language as lofty can write it. lofty refuses a code that is not
+/// three ASCII letters, and that fails the whole tag, so no edit of the file is saved; taggers
+/// often leave three zero bytes there. Such a code is written as "XXX", ID3v2's unknown
+/// language. TagLib# writes the bytes as they are.
+fn writable_language(language: [u8; 3]) -> [u8; 3] {
+    if language.iter().all(u8::is_ascii_alphabetic) {
+        language
+    } else {
+        *b"XXX"
+    }
 }
 
 /// Values joined with nulls. In UTF-16 every value has its own byte order mark, as TagLib#
@@ -627,6 +647,13 @@ mod tests {
         assert_eq!(tcon_version3_text(&values(&["17", "Shoegaze"])), "(17)Shoegaze");
         assert_eq!(tcon_version3_text(&values(&["Trip Hop", "17"])), "Trip Hop;17");
         assert_eq!(tcon_version3_text(&values(&["17", "13"])), "(17)(13)");
+    }
+
+    #[test]
+    fn a_language_lofty_cannot_write_is_written_as_unknown() {
+        assert_eq!(writable_language(*b"eng"), *b"eng");
+        assert_eq!(writable_language([0, 0, 0]), *b"XXX");
+        assert_eq!(writable_language(*b"en "), *b"XXX");
     }
 
     #[test]
