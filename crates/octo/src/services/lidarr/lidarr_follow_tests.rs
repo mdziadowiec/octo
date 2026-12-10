@@ -173,6 +173,131 @@ async fn the_regrab_lidarr_makes_in_its_own_window_after_octos_failed_grab_is_ga
     over(&f).await;
 }
 
+/// Lidarr fails Octo's grab and searches again on its own, and its new grab still downloads: the
+/// follow goes on to it (never removing it, never putting the album back) and takes its import.
+#[tokio::test]
+async fn a_failed_download_is_followed_by_lidarrs_next_grab_until_it_imports() {
+    let f = Fixture::new().await;
+    f.lidarr
+        .plan_grab(7, Grab::of("dl-1", &[(3, "Teardrop", "FLAC")]));
+    f.lidarr
+        .plan_grab(7, Grab::of("dl-2", &[(3, "Teardrop", "FLAC")]));
+    let service = f.service(None, 30);
+    let heart = heart_later(&f, &service);
+    followed(&f, "dl-1").await;
+
+    f.lidarr.fail("dl-1");
+    followed(&f, "dl-2").await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(entry(&f).ended, None, "{:?}", f.changes());
+    assert!(!removed(&f, 2), "{:?}", f.changes());
+
+    f.lidarr.complete("dl-2");
+    f.lidarr.refresh();
+
+    assert!(heart.await.expect("the task"));
+    assert_eq!(f.taken(), ["Teardrop"]);
+    over(&f).await;
+}
+
+/// Lidarr fails Octo's grab, its own new search grabs nothing, and so do the three Octo asks for
+/// later: the pick ends as failed, not as done.
+#[tokio::test]
+async fn a_failed_download_whose_new_searches_grab_nothing_ends_the_pick_failed() {
+    let f = Fixture::new().await;
+    f.lidarr
+        .plan_grab(7, Grab::of("dl-1", &[(3, "Teardrop", "FLAC")]));
+    let service = f.service(None, 30);
+    service.set_research_wait(std::time::Duration::from_millis(100));
+    let heart = heart_later(&f, &service);
+    followed(&f, "dl-1").await;
+
+    f.lidarr.fail("dl-1");
+    until(|| f.pending.get(ALBUM_ID).is_none_or(|entry| entry.ended.is_some())).await;
+    if let Some(entry) = f.pending.get(ALBUM_ID) {
+        assert_eq!(entry.ended, Some(FollowEnd::Failed));
+    }
+
+    assert!(!heart.await.expect("the task"));
+    assert_eq!(
+        f.lidarr.searches(),
+        5,
+        "Octo's search, Lidarr's own, and Octo's three new ones"
+    );
+    over(&f).await;
+}
+
+/// Lidarr fails Octo's grab and its own new search, right after, grabs nothing. A while later Octo
+/// asks Lidarr to search again; that search's grab is Octo's, and its import is taken.
+#[tokio::test]
+async fn when_lidarrs_new_search_grabs_nothing_octo_searches_again_and_takes_that_grab() {
+    let f = Fixture::new().await;
+    f.lidarr
+        .plan_grab(7, Grab::of("dl-1", &[(3, "Teardrop", "FLAC")]));
+    let service = f.service(None, 30);
+    service.set_research_wait(std::time::Duration::from_millis(500));
+    let heart = heart_later(&f, &service);
+    followed(&f, "dl-1").await;
+
+    f.lidarr.fail("dl-1");
+    until(|| f.lidarr.searches() == 2).await;
+    f.lidarr
+        .plan_grab(7, Grab::of("dl-2", &[(3, "Teardrop", "FLAC")]).finished());
+
+    assert!(heart.await.expect("the task"));
+    assert_eq!(f.taken(), ["Teardrop"]);
+    assert_eq!(f.lidarr.searches(), 3);
+    over(&f).await;
+}
+
+/// Lidarr's own new search and Octo's first one grab nothing; Octo's second one grabs a copy, and
+/// its import is taken.
+#[tokio::test]
+async fn octo_searches_again_until_a_search_grabs_a_copy() {
+    let f = Fixture::new().await;
+    f.lidarr
+        .plan_grab(7, Grab::of("dl-1", &[(3, "Teardrop", "FLAC")]));
+    let service = f.service(None, 30);
+    service.set_research_wait(std::time::Duration::from_millis(300));
+    let heart = heart_later(&f, &service);
+    followed(&f, "dl-1").await;
+
+    f.lidarr.fail("dl-1");
+    until(|| f.lidarr.searches() == 3).await;
+    f.lidarr
+        .plan_grab(7, Grab::of("dl-2", &[(3, "Teardrop", "FLAC")]).finished());
+
+    assert!(heart.await.expect("the task"));
+    assert_eq!(f.taken(), ["Teardrop"]);
+    assert_eq!(f.lidarr.searches(), 4);
+    over(&f).await;
+}
+
+/// Each new copy Lidarr grabs fails too: after the last try the pick ends, and the grab Lidarr's
+/// next search makes is removed, as any grab of Octo's after the pick ended.
+#[tokio::test]
+async fn the_last_failed_try_ends_the_pick_and_the_next_grab_is_removed() {
+    let f = Fixture::new().await;
+    for id in ["dl-1", "dl-2", "dl-3", "dl-4"] {
+        f.lidarr.plan_grab(7, Grab::of(id, &[(3, "Teardrop", "FLAC")]));
+    }
+    let service = f.service(None, 30);
+    let heart = heart_later(&f, &service);
+    followed(&f, "dl-1").await;
+
+    f.lidarr.fail("dl-1");
+    followed(&f, "dl-2").await;
+    f.lidarr.fail("dl-2");
+    followed(&f, "dl-3").await;
+    f.lidarr.fail("dl-3");
+
+    assert!(!heart.await.expect("the task"));
+    over(&f).await;
+    assert_eq!(f.lidarr.searches(), 4, "Octo's search and three of Lidarr's own");
+    assert!(removed(&f, 4), "{:?}", f.changes());
+    assert!(f.taken().is_empty());
+}
+
 /// A grab of the album from outside every search window of Octo's (the user's interactive
 /// search): the album is the user's now. Octo removes its own item and steps aside; the user's
 /// grab is never touched and the album stays.

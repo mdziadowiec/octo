@@ -753,20 +753,26 @@ async fn a_restart_removes_a_hold_folder_no_entry_names() {
 
 // ---- Put back ------------------------------------------------------------------------------------
 
-/// Octo's grab fails and Lidarr queues its own new search of the album: nothing is put back while
-/// that search waits. Once it ran, its grab (in Octo's window, so Octo's) is removed from the queue
-/// first, and only then is the album Octo's add created deleted.
+/// Octo's last try fails and Lidarr queues its own new search of the album: nothing is put back
+/// while that search waits. Once it ran, its grab (in Octo's window, so Octo's) is removed from the
+/// queue first, and only then is the album Octo's add created deleted.
 #[tokio::test]
 async fn a_re_search_queued_during_the_put_back_finishes_before_the_delete() {
     let f = Fixture::new().await;
-    f.lidarr
-        .plan_grab(7, Grab::of("dl-1", &[(3, "Teardrop", "FLAC")]));
+    for id in ["dl-1", "dl-2", "dl-3"] {
+        f.lidarr.plan_grab(7, Grab::of(id, &[(3, "Teardrop", "FLAC")]));
+    }
     let service = f.service(None, 30);
     let heart = gated_heart(&f, &service, "alice", false);
     watching(&f, "dl-1").await;
+    // Lidarr's own new searches bring the second and the third copy; the third is the last try.
+    f.lidarr.fail("dl-1");
+    watching(&f, "dl-2").await;
+    f.lidarr.fail("dl-2");
+    watching(&f, "dl-3").await;
 
     f.lidarr.set_command_mode(CommandMode::Held);
-    f.lidarr.fail("dl-1");
+    f.lidarr.fail("dl-3");
     until(|| f.pending.get(ALBUM_ID).is_some_and(|entry| entry.ended.is_some())).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     let album_deleted = |f: &Fixture| f.changes().iter().any(|c| c.starts_with("DELETE /api/v1/album/"));
@@ -777,7 +783,7 @@ async fn a_re_search_queued_during_the_put_back_finishes_before_the_delete() {
     assert!(f.pending.get(ALBUM_ID).is_some());
 
     f.lidarr
-        .plan_grab(7, Grab::of("dl-2", &[(3, "Teardrop", "FLAC")]));
+        .plan_grab(7, Grab::of("dl-4", &[(3, "Teardrop", "FLAC")]));
     f.lidarr.set_command_mode(CommandMode::Instant);
     f.lidarr.run_commands();
     f.lidarr.refresh();
@@ -796,8 +802,8 @@ async fn a_re_search_queued_during_the_put_back_finishes_before_the_delete() {
     assert!(queue_delete < album_delete, "{changes:#?}");
     assert_eq!(
         f.lidarr.searches(),
-        2,
-        "Octo's search and Lidarr's own, nothing more"
+        4,
+        "Octo's search and three of Lidarr's own, nothing more"
     );
 }
 
